@@ -117,6 +117,9 @@ main{grid-template-columns:minmax(0,1fr) 270px}
 }
 
 /* Keep document identity and the drawing surface within the usable viewport. */
+.library-actions{display:flex;gap:10px;margin-bottom:16px}
+.library-actions button,.saved-row button{font-size:13px;padding:6px 10px}
+#library-status{margin:0 0 12px}
 .saved-row>div{min-width:0}
 .saved-row strong{overflow-wrap:anywhere}
 .saved-row button{flex-shrink:0}
@@ -179,7 +182,7 @@ select:focus-visible{outline:2px solid #9cddce;outline-offset:3px}
   .floating-settings label{min-height:44px}
   .saved-row{flex-wrap:wrap}
   .saved-row>div{flex-basis:100%}
-  .saved-row button{min-width:64px;min-height:44px}
+  .library-actions button,.saved-row button{min-width:64px;min-height:44px}
   dialog .dialog-actions button,#close-library{min-width:44px;min-height:44px}
   #toast{top:calc(var(--header-height,92px) + 8px);bottom:auto;padding:10px 14px;font-size:12px}
 }
@@ -220,4 +223,12 @@ select:focus-visible{outline:2px solid #9cddce;outline-offset:3px}
   #empty .orbit-icon{display:none}
   #empty h2{font-size:16px;margin:0}
   #empty p{font-size:11px;line-height:1.4;margin:6px 0 0}
+}
+
+@media(max-height:450px) and (min-width:500px){
+  #library{padding:16px}
+  #library .dialog-head p{margin:8px 0}
+  .library-actions{margin-bottom:8px}
+  .saved-row{flex-wrap:nowrap;padding:10px 0}
+  .saved-row>div{flex-basis:0}
 }

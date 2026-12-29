@@ -611,9 +611,50 @@ $('save').onclick=requestSave;
 $('cancel-save').onclick=()=>$('save-dialog').close();
 $('save-form').onsubmit=e=>{e.preventDefault();const name=$('save-name').value.trim();if(!name){$('save-name').focus();return;}$('name').value=name;dirty=true;draft();if(save())$('save-dialog').close();};
 $('new').onclick=()=>{const action=()=>{commit(blank({mods:state.mods,engineType:state.engineType,scenario:state.scenario}));savedId=null;$('name').value='Untitled gravship';dirty=false;chooseLayer('engine');draft();center();};if(state.engine||state.floor.length||state.hull.length||state.scaffold?.length||(state.components||[]).length)confirm('Start a new gravship?','The current canvas will be cleared. Save your design first if you want to keep it.',action);else action();};
-function library(){const list=$('design-list');list.replaceChildren();const items=[...readLibrary()].sort((a,b)=>b.updated-a.updated);if(!items.length){const p=document.createElement('p');p.textContent='No saved designs yet. Use Save design to keep your first gravship.';list.append(p);}for(const item of items){const row=document.createElement('div');row.className='saved-row';const info=document.createElement('div'),name=document.createElement('strong'),meta=document.createElement('small');name.textContent=item.name;meta.textContent=`${item.state?.floor?.length||0} tiles · ${new Date(item.updated).toLocaleDateString()}`;info.append(name,meta);const load=document.createElement('button');load.textContent='Load';load.onclick=()=>{const action=()=>{try{const next=sanitize(item.state);undo.push(structuredClone(state));redo=[];state=next;selection=null;savedId=item.id;$('name').value=item.name;dirty=false;$('library').close();draft();refresh();center();toast('Design loaded.');}catch{toast('This saved design could not be loaded.');}};if(dirty)confirm('Load this design?','Your unsaved canvas changes will be replaced.',action);else action();};const del=document.createElement('button');del.textContent='Delete';del.onclick=()=>confirm('Delete saved design?',`“${item.name}” will be removed from this browser.`,()=>{if(store(STORAGE,readLibrary().filter(d=>d.id!==item.id))){if(savedId===item.id){savedId=null;dirty=true;draft();}library();refresh();}});row.append(info,load,del);list.append(row);}}
+function exportDesigns(items,filename){
+  const file=new Blob([JSON.stringify({format:'gravship-planner',version:1,designs:items},null,2)],{type:'application/json'});
+  const url=URL.createObjectURL(file),link=document.createElement('a');
+  link.href=url;link.download=filename;document.body.append(link);link.click();link.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),60000);
+}
+function libraryStatus(message){
+  $('library-status').textContent=message;
+  $('library-status').hidden=!message;
+}
+async function importDesigns(files){
+  if(!files.length)return;
+  const items=[];
+  try{
+    for(const file of files){
+      const data=JSON.parse(await file.text());
+      if(data?.format!=='gravship-planner'||data.version!==1||!Array.isArray(data.designs)||!data.designs.length)throw Error('Unsupported ship file');
+      for(const item of data.designs){
+        if(typeof item?.name!=='string'||!item.name.trim())throw Error('Invalid ship name');
+        const next=sanitize(item.state);
+        for(const field of ['floor','hull','extenders','components','scaffold']){
+          if(item.state[field]!==undefined&&(!Array.isArray(item.state[field])||next[field].length!==item.state[field].length))throw Error('Invalid ship layout');
+        }
+        if(item.state.engine&&!next.engine)throw Error('Invalid engine');
+        items.push({id:crypto.randomUUID(),name:item.name.trim(),updated:Number.isFinite(item.updated)?item.updated:Date.now(),state:next});
+      }
+    }
+  }catch{
+    libraryStatus('Could not import ships. Choose a valid Gravship Planner JSON export.');
+    return;
+  }
+  if(!store(STORAGE,[...readLibrary(),...items])){
+    libraryStatus('Could not import ships. Browser storage is unavailable or full.');
+    return;
+  }
+  library();refresh();
+  libraryStatus(`Imported ${items.length} ${items.length===1?'ship':'ships'}.`);
+}
+$('import-designs').onclick=()=>$('import-files').click();
+$('import-files').onchange=async e=>{const files=Array.from(e.target.files);e.target.value='';await importDesigns(files);};
+$('export-designs').onclick=()=>exportDesigns(readLibrary(),'gravship-library.json');
+function library(){const list=$('design-list');list.replaceChildren();const items=[...readLibrary()].sort((a,b)=>b.updated-a.updated);$('export-designs').disabled=!items.length;if(!items.length){const p=document.createElement('p');p.textContent='No saved designs yet. Use Save design to keep your first gravship.';list.append(p);}for(const item of items){const row=document.createElement('div');row.className='saved-row';const info=document.createElement('div'),name=document.createElement('strong'),meta=document.createElement('small');name.textContent=item.name;meta.textContent=`${item.state?.floor?.length||0} tiles · ${new Date(item.updated).toLocaleDateString()}`;info.append(name,meta);const load=document.createElement('button');load.textContent='Load';load.onclick=()=>{const action=()=>{try{const next=sanitize(item.state);undo.push(structuredClone(state));redo=[];state=next;selection=null;savedId=item.id;$('name').value=item.name;dirty=false;$('library').close();draft();refresh();center();toast('Design loaded.');}catch{toast('This saved design could not be loaded.');}};if(dirty)confirm('Load this design?','Your unsaved canvas changes will be replaced.',action);else action();};const del=document.createElement('button');del.textContent='Delete';del.onclick=()=>confirm('Delete saved design?',`“${item.name}” will be removed from this browser.`,()=>{if(store(STORAGE,readLibrary().filter(d=>d.id!==item.id))){if(savedId===item.id){savedId=null;dirty=true;draft();}library();refresh();}});const download=document.createElement('button');download.textContent='Export';download.onclick=()=>exportDesigns([item],`gravship-${item.name.replace(/[^a-z0-9_-]+/gi,'-').slice(0,70)||'design'}.json`);row.append(info,load,download,del);list.append(row);}}
 window.addEventListener('storage',e=>{if(e.key===STORAGE||e.key===null){libraryCache=null;statusDirty=true;render();}});
-$('load').onclick=()=>{library();$('library').showModal();};$('close-library').onclick=()=>$('library').close();
+$('load').onclick=()=>{libraryStatus('');library();$('library').showModal();};$('close-library').onclick=()=>$('library').close();
 try{const d=JSON.parse(localStorage.getItem(DRAFT));if(d){state=sanitize(d.state);$('name').value=typeof d.name==='string'?d.name:'Untitled gravship';savedId=d.savedId||null;dirty=!!d.dirty;if(state.engine)layer='floor';}}catch{toast('Could not restore the previous canvas. Start a new design.');}
 for(const [id,file] of Object.entries(paths)){const im=new Image();im.onload=()=>{assets[id]=im;render();};im.src=`assets/${file}`;}
 function loadHullTextures(){
