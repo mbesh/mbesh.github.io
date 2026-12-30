@@ -673,11 +673,35 @@ function validateImportedState(raw){
   if(raw.engine&&!next.engine)throw Error('Invalid engine');
   return next;
 }
-function exportDesigns(items,filename){
-  const file=new Blob([JSON.stringify({format:'gravship-planner',version:1,designs:items},null,2)],{type:'application/json'});
-  const url=URL.createObjectURL(file),link=document.createElement('a');
-  link.href=url;link.download=filename;document.body.append(link);link.click();link.remove();
-  setTimeout(()=>URL.revokeObjectURL(url),60000);
+async function exportDesigns(items,filename){
+  try{
+    const compress=$('compress-exports').checked;
+    const json=JSON.stringify({format:'gravship-planner',version:1,designs:items},null,compress?0:2);
+    let file=new Blob([json],{type:'application/json'});
+    if(compress){
+      const stream=file.stream().pipeThrough(new CompressionStream('gzip'));
+      file=new Blob([await new Response(stream).arrayBuffer()],{type:'application/gzip'});
+      filename+='.gz';
+    }
+    const url=URL.createObjectURL(file),link=document.createElement('a');
+    link.href=url;link.download=filename;document.body.append(link);link.click();link.remove();
+    setTimeout(()=>URL.revokeObjectURL(url),60000);
+  }catch{
+    libraryStatus('Could not export ships. Try again or clear Compress exports to download plain JSON.');
+  }
+}
+async function readExportFile(file){
+  const header=new Uint8Array(await file.slice(0,2).arrayBuffer());
+  if(header[0]===0x1f&&header[1]===0x8b){
+    const stream=file.stream().pipeThrough(new DecompressionStream('gzip'));
+    return JSON.parse(await new Response(stream).text());
+  }
+  return JSON.parse(await file.text());
+}
+if(typeof CompressionStream!=='function'){
+  $('compress-exports').checked=false;
+  $('compress-exports').disabled=true;
+  $('compress-exports').title='Gzip export is unavailable in this browser.';
 }
 function libraryStatus(message){
   $('library-status').textContent=message;
@@ -688,7 +712,7 @@ async function importDesigns(files){
   const items=[];
   try{
     for(const file of files){
-      const data=JSON.parse(await file.text());
+      const data=await readExportFile(file);
       if(data?.format!=='gravship-planner'||data.version!==1||!Array.isArray(data.designs)||!data.designs.length)throw Error('Unsupported ship file');
       for(const item of data.designs){
         if(typeof item?.name!=='string'||!item.name.trim())throw Error('Invalid ship name');
@@ -699,7 +723,7 @@ async function importDesigns(files){
       }
     }
   }catch{
-    libraryStatus('Could not import ships. Choose a valid Gravship Planner JSON export.');
+    libraryStatus('Could not import ships. Choose a valid Gravship Planner .json or .json.gz export.');
     return;
   }
   if(!store(STORAGE,[...readLibrary(),...items])){
