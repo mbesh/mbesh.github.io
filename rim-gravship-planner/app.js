@@ -85,7 +85,61 @@ const shapes=[['single','·','Single tile'],['line','─','Straight line'],['dia
 function toast(t){$('toast').textContent=t;$('toast').classList.add('visible');clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').classList.remove('visible'),3500);}
 function readLibrary(){if(libraryCache!==null)return libraryCache;try{const r=JSON.parse(localStorage.getItem(STORAGE)||'[]');return libraryCache=Array.isArray(r)?r:[];}catch{toast('Saved designs could not be read. Browser storage may be unavailable.');return libraryCache=[];}}
 function store(k,v){try{localStorage.setItem(k,JSON.stringify(v));if(k===STORAGE)libraryCache=v;return true;}catch{toast('Could not save. Browser storage is unavailable or full.');return false;}}
-function draft(){clearTimeout(draftTimer);draftTimer=setTimeout(()=>store(DRAFT,{state,name:$('name').value,savedId,dirty}),250);}
+// The current canvas and its history are kept separately while a phase is active.
+let phaseEntries=[{state,undo,redo}],activePhase=0;
+function phaseFields(){
+  const fields={state};
+  if(phaseEntries.length>1){
+    fields.phases=phaseEntries.map((entry,i)=>i===activePhase?state:entry.state);
+    fields.activePhase=activePhase;
+  }
+  return fields;
+}
+function refreshPhaseControls(){
+  const picker=$('phase-picker');
+  picker.replaceChildren(...phaseEntries.map((_,i)=>{
+    const option=document.createElement('option');
+    option.value=String(i);option.textContent=`Phase ${i+1}`;
+    return option;
+  }));
+  picker.value=String(activePhase);
+}
+function rememberPhase(){
+  if(drag)finish(null,true);
+  phaseEntries[activePhase]={state,undo,redo};
+}
+function switchPhase(index){
+  if(!Number.isInteger(index)||index<0||index>=phaseEntries.length||index===activePhase)return;
+  rememberPhase();
+  activePhase=index;
+  ({state,undo,redo}=phaseEntries[index]);
+  selection=null;hover=null;
+  $('phase-picker').value=String(index);
+  draft();refresh();
+}
+$('phase-picker').onchange=e=>switchPhase(Number(e.target.value));
+$('add-phase').onclick=()=>{
+  rememberPhase();
+  const index=activePhase+1;
+  phaseEntries.splice(index,0,{state:structuredClone(state),undo:[],redo:[]});
+  activePhase=index;
+  ({state,undo,redo}=phaseEntries[index]);
+  selection=null;hover=null;
+  refreshPhaseControls();changed();
+};
+function resetPhases(states,index=0){
+  phaseEntries=states.map(state=>({state,undo:[],redo:[]}));
+  activePhase=index;
+  ({state,undo,redo}=phaseEntries[index]);
+  selection=null;hover=null;
+  refreshPhaseControls();
+}
+function readPhases(record,normalize=sanitize){
+  if(record.phases===undefined)return {states:[normalize(record.state)],index:0};
+  if(!Array.isArray(record.phases)||!record.phases.length||!Number.isInteger(record.activePhase)||record.activePhase<0||record.activePhase>=record.phases.length)throw Error('Invalid phases');
+  return {states:record.phases.map(normalize),index:record.activePhase};
+}
+function draft(){clearTimeout(draftTimer);draftTimer=setTimeout(()=>store(DRAFT,{...phaseFields(),name:$('name').value,savedId,dirty}),250);}
 function changed(){dirty=true;draft();refresh();}
 function commit(next){if(JSON.stringify(next)===JSON.stringify(state))return;undo.push(structuredClone(state));if(undo.length>80)undo.shift();redo=[];state=next;changed();}
 function paintableLayer(type=layer){const def=componentDefinition(type,state);return !!type&&type!=='engine'&&type!=='extender'&&(!def||!!def.paintable);}
@@ -599,7 +653,7 @@ function history(back){const from=back?undo:redo,to=back?redo:undo;if(!from.leng
 window.addEventListener('keydown',e=>{if(e.target.matches('input,textarea,select')||document.querySelector('dialog[open]'))return;if(!e.ctrlKey&&!e.metaKey&&!e.altKey&&['Delete','Backspace'].includes(e.key)&&!layer&&!panMode&&selection){e.preventDefault();removeSelected();return;}if(!e.ctrlKey&&!e.metaKey&&!e.altKey&&['q','e'].includes(e.key.toLowerCase())){e.preventDefault();rotateSelected(e.key.toLowerCase()==='q'?-1:1);}if(e.code==='Space'&&!e.target.matches('button,summary,a')){space=true;e.preventDefault();}if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='z'){e.preventDefault();history(!e.shiftKey);}if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){e.preventDefault();requestSave();}if(e.key==='Escape'){chooseLayer(null);hover=null;render();}});window.addEventListener('keyup',e=>{if(e.code==='Space')space=false;});window.addEventListener('blur',()=>{space=false;finish(null,true);touchPointers.clear();gesture=null;touchNavigation=false;});
 $('name').oninput=()=>{dirty=true;draft();statusDirty=true;render();};
 let confirmAction=null;function confirm(title,text,action){$('confirm-title').textContent=title;$('confirm-text').textContent=text;confirmAction=action;$('confirm-dialog').showModal();}$('cancel-confirm').onclick=()=>$('confirm-dialog').close();$('accept-confirm').onclick=()=>{$('confirm-dialog').close();confirmAction?.();};
-function save(){const library=[...readLibrary()],id=savedId||crypto.randomUUID(),name=$('name').value.trim()||'Untitled gravship';const item={id,name,updated:Date.now(),state:structuredClone(state)},i=library.findIndex(d=>d.id===id);if(i>=0)library[i]=item;else library.push(item);if(store(STORAGE,library)){savedId=id;dirty=false;$('name').value=name;draft();refresh();toast('Design saved in this browser.');return true;}return false;}
+function save(){const library=[...readLibrary()],id=savedId||crypto.randomUUID(),name=$('name').value.trim()||'Untitled gravship';const item={id,name,updated:Date.now(),...structuredClone(phaseFields())},i=library.findIndex(d=>d.id===id);if(i>=0)library[i]=item;else library.push(item);if(store(STORAGE,library)){savedId=id;dirty=false;$('name').value=name;draft();refresh();toast('Design saved in this browser.');return true;}return false;}
 function requestSave(){
   if(drag)finish(null,true);
   if(!savedId&&(!$('name').value.trim()||$('name').value.trim()==='Untitled gravship')){
@@ -610,7 +664,15 @@ function requestSave(){
 $('save').onclick=requestSave;
 $('cancel-save').onclick=()=>$('save-dialog').close();
 $('save-form').onsubmit=e=>{e.preventDefault();const name=$('save-name').value.trim();if(!name){$('save-name').focus();return;}$('name').value=name;dirty=true;draft();if(save())$('save-dialog').close();};
-$('new').onclick=()=>{const action=()=>{commit(blank({mods:state.mods,engineType:state.engineType,scenario:state.scenario}));savedId=null;$('name').value='Untitled gravship';dirty=false;chooseLayer('engine');draft();center();};if(state.engine||state.floor.length||state.hull.length||state.scaffold?.length||(state.components||[]).length)confirm('Start a new gravship?','The current canvas will be cleared. Save your design first if you want to keep it.',action);else action();};
+$('new').onclick=()=>{const action=()=>{if(drag)finish(null,true);resetPhases([blank({mods:state.mods,engineType:state.engineType,scenario:state.scenario})]);savedId=null;$('name').value='Untitled gravship';dirty=false;chooseLayer('engine');draft();center();};if(dirty||phaseEntries.length>1||state.engine||state.floor.length||state.hull.length||state.scaffold?.length||(state.components||[]).length)confirm('Start a new gravship?','The current design and all its phases will be cleared. Save your design first if you want to keep it.',action);else action();};
+function validateImportedState(raw){
+  const next=sanitize(raw);
+  for(const field of ['floor','hull','extenders','components','scaffold']){
+    if(raw[field]!==undefined&&(!Array.isArray(raw[field])||next[field].length!==raw[field].length))throw Error('Invalid ship layout');
+  }
+  if(raw.engine&&!next.engine)throw Error('Invalid engine');
+  return next;
+}
 function exportDesigns(items,filename){
   const file=new Blob([JSON.stringify({format:'gravship-planner',version:1,designs:items},null,2)],{type:'application/json'});
   const url=URL.createObjectURL(file),link=document.createElement('a');
@@ -630,12 +692,10 @@ async function importDesigns(files){
       if(data?.format!=='gravship-planner'||data.version!==1||!Array.isArray(data.designs)||!data.designs.length)throw Error('Unsupported ship file');
       for(const item of data.designs){
         if(typeof item?.name!=='string'||!item.name.trim())throw Error('Invalid ship name');
-        const next=sanitize(item.state);
-        for(const field of ['floor','hull','extenders','components','scaffold']){
-          if(item.state[field]!==undefined&&(!Array.isArray(item.state[field])||next[field].length!==item.state[field].length))throw Error('Invalid ship layout');
-        }
-        if(item.state.engine&&!next.engine)throw Error('Invalid engine');
-        items.push({id:crypto.randomUUID(),name:item.name.trim(),updated:Number.isFinite(item.updated)?item.updated:Date.now(),state:next});
+        const {states,index}=readPhases(item,validateImportedState);
+        const imported={id:crypto.randomUUID(),name:item.name.trim(),updated:Number.isFinite(item.updated)?item.updated:Date.now(),state:states[index]};
+        if(states.length>1){imported.phases=states;imported.activePhase=index;}
+        items.push(imported);
       }
     }
   }catch{
@@ -652,10 +712,11 @@ async function importDesigns(files){
 $('import-designs').onclick=()=>$('import-files').click();
 $('import-files').onchange=async e=>{const files=Array.from(e.target.files);e.target.value='';await importDesigns(files);};
 $('export-designs').onclick=()=>exportDesigns(readLibrary(),'gravship-library.json');
-function library(){const list=$('design-list');list.replaceChildren();const items=[...readLibrary()].sort((a,b)=>b.updated-a.updated);$('export-designs').disabled=!items.length;if(!items.length){const p=document.createElement('p');p.textContent='No saved designs yet. Use Save design to keep your first gravship.';list.append(p);}for(const item of items){const row=document.createElement('div');row.className='saved-row';const info=document.createElement('div'),name=document.createElement('strong'),meta=document.createElement('small');name.textContent=item.name;meta.textContent=`${item.state?.floor?.length||0} tiles · ${new Date(item.updated).toLocaleDateString()}`;info.append(name,meta);const load=document.createElement('button');load.textContent='Load';load.onclick=()=>{const action=()=>{try{const next=sanitize(item.state);undo.push(structuredClone(state));redo=[];state=next;selection=null;savedId=item.id;$('name').value=item.name;dirty=false;$('library').close();draft();refresh();center();toast('Design loaded.');}catch{toast('This saved design could not be loaded.');}};if(dirty)confirm('Load this design?','Your unsaved canvas changes will be replaced.',action);else action();};const del=document.createElement('button');del.textContent='Delete';del.onclick=()=>confirm('Delete saved design?',`“${item.name}” will be removed from this browser.`,()=>{if(store(STORAGE,readLibrary().filter(d=>d.id!==item.id))){if(savedId===item.id){savedId=null;dirty=true;draft();}library();refresh();}});const download=document.createElement('button');download.textContent='Export';download.onclick=()=>exportDesigns([item],`gravship-${item.name.replace(/[^a-z0-9_-]+/gi,'-').slice(0,70)||'design'}.json`);row.append(info,load,download,del);list.append(row);}}
+function library(){const list=$('design-list');list.replaceChildren();const items=[...readLibrary()].sort((a,b)=>b.updated-a.updated);$('export-designs').disabled=!items.length;if(!items.length){const p=document.createElement('p');p.textContent='No saved designs yet. Use Save design to keep your first gravship.';list.append(p);}for(const item of items){const row=document.createElement('div');row.className='saved-row';const info=document.createElement('div'),name=document.createElement('strong'),meta=document.createElement('small');name.textContent=item.name;meta.textContent=`${item.state?.floor?.length||0} tiles · ${item.phases?.length||1} ${item.phases?.length>1?'phases':'phase'} · ${new Date(item.updated).toLocaleDateString()}`;info.append(name,meta);const load=document.createElement('button');load.textContent='Load';load.onclick=()=>{const action=()=>{try{const {states,index}=readPhases(item);if(drag)finish(null,true);resetPhases(states,index);savedId=item.id;$('name').value=item.name;dirty=false;$('library').close();draft();refresh();center();toast('Design loaded.');}catch{toast('This saved design could not be loaded.');}};if(dirty)confirm('Load this design?','Unsaved changes to this design and its phases will be replaced.',action);else action();};const del=document.createElement('button');del.textContent='Delete';del.onclick=()=>confirm('Delete saved design?',`“${item.name}” will be removed from this browser.`,()=>{if(store(STORAGE,readLibrary().filter(d=>d.id!==item.id))){if(savedId===item.id){savedId=null;dirty=true;draft();}library();refresh();}});const download=document.createElement('button');download.textContent='Export';download.onclick=()=>exportDesigns([item],`gravship-${item.name.replace(/[^a-z0-9_-]+/gi,'-').slice(0,70)||'design'}.json`);row.append(info,load,download,del);list.append(row);}}
 window.addEventListener('storage',e=>{if(e.key===STORAGE||e.key===null){libraryCache=null;statusDirty=true;render();}});
 $('load').onclick=()=>{libraryStatus('');library();$('library').showModal();};$('close-library').onclick=()=>$('library').close();
-try{const d=JSON.parse(localStorage.getItem(DRAFT));if(d){state=sanitize(d.state);$('name').value=typeof d.name==='string'?d.name:'Untitled gravship';savedId=d.savedId||null;dirty=!!d.dirty;if(state.engine)layer='floor';}}catch{toast('Could not restore the previous canvas. Start a new design.');}
+try{const d=JSON.parse(localStorage.getItem(DRAFT));if(d){const {states,index}=readPhases(d);resetPhases(states,index);$('name').value=typeof d.name==='string'?d.name:'Untitled gravship';savedId=d.savedId||null;dirty=!!d.dirty;if(state.engine)layer='floor';}}catch{toast('Could not restore the previous canvas. Start a new design.');}
+refreshPhaseControls();
 for(const [id,file] of Object.entries(paths)){const im=new Image();im.onload=()=>{assets[id]=im;render();};im.src=`assets/${file}`;}
 function loadHullTextures(){
   if(hullReferencesRequested)return;
