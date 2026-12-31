@@ -6,7 +6,7 @@ import {shipSystems} from './systems.js';
 import {renderSystems} from './systems-ui.js';
 import {COMPONENTS,availableComponents,componentInfo,componentDefinition,componentBounds,componentCells,componentSprite,directionalSprite,componentVisual,barrierJoins,pumpMount,exhaustCells,ROTATIONS,normalizeRotation,componentRotationLabel} from './components.js';
 import {normalizeMods,componentEnabled,engineProfile,engineOptions,extenderProfile} from './mods.js';
-import {blank,key,point,footprint,engineFootprint,capacity,capacityDetails,validate,shapeCells,apply,planErase,eraseCells,sanitize,inField,inEngineField,fieldCells,fieldSources,hitItem,itemPosition,itemCells,moveItem,checkPlacement,previewMove,rotateItem} from './model.js';
+import {blank,key,point,footprint,engineFootprint,capacity,capacityDetails,validate,shapeCells,apply,planErase,eraseCells,sanitize,inField,inEngineField,fieldCells,fieldSources,hitItem,itemPosition,itemCells,moveItem,checkPlacement,previewMove,rotateItem,comparePhases} from './model.js';
 const $=id=>document.getElementById(id),canvas=$('canvas'),ctx=canvas.getContext('2d');
 const paletteMedia=window.matchMedia?.('(max-width:1100px)');
 function collapsePaletteOnNarrowScreen(){if(paletteMedia?.matches)$('palette-panel').open=false;}
@@ -166,6 +166,7 @@ function deletePhase(index){
 function renderPhaseManager(){
   const list=$('phase-list');
   list.replaceChildren();
+  $('compare-phases').disabled=phaseEntries.length<2;
   for(const [index,entry] of phaseEntries.entries()){
     const row=document.createElement('div'),input=document.createElement('input');
     row.className='phase-row';
@@ -187,6 +188,137 @@ function renderPhaseManager(){
 }
 $('manage-phases').onclick=()=>{rememberPhase();renderPhaseManager();$('phase-dialog').showModal();};
 $('close-phases').onclick=()=>$('phase-dialog').close();
+const compareColors={unchanged:'#78918d',added:'#89dfaa',removed:'#f18e88',moved:'#f0c477'};
+function svgElement(tag,attributes={},label){
+  const element=document.createElementNS('http://www.w3.org/2000/svg',tag);
+  for(const [name,value] of Object.entries(attributes))element.setAttribute(name,value);
+  if(label!==undefined)element.textContent=label;
+  return element;
+}
+const coordinate=item=>`(${item.x}, ${item.y})`;
+function comparisonMap(result){
+  const svg=$('compare-grid');
+  const layers=[
+    ['unchanged',result.unchanged,false],
+    ['removed',result.removed,true],
+    ['added',result.added,false],
+    ['moved',result.moved.map(change=>change.from),true],
+    ['moved',result.moved.map(change=>change.to),false]
+  ];
+  const bounds=[Infinity,Infinity,-Infinity,-Infinity];
+  for(const [,items] of layers)for(const item of items){
+    bounds[0]=Math.min(bounds[0],item.left);bounds[1]=Math.min(bounds[1],item.top);
+    bounds[2]=Math.max(bounds[2],item.left+item.width);bounds[3]=Math.max(bounds[3],item.top+item.height);
+  }
+  if(!Number.isFinite(bounds[0]))bounds.splice(0,4,-4,-4,4,4);
+  const [left,top,right,bottom]=bounds,viewWidth=right-left+4,viewHeight=bottom-top+4;
+  svg.setAttribute('viewBox',`${left-2} ${top-2} ${viewWidth} ${viewHeight}`);
+  svg.replaceChildren();
+  const defs=svgElement('defs'),pattern=svgElement('pattern',{id:'comparison-grid-lines',width:1,height:1,patternUnits:'userSpaceOnUse'});
+  pattern.append(svgElement('path',{d:'M 1 0 L 0 0 0 1',fill:'none',stroke:'#53666a','stroke-width':.045}));
+  defs.append(pattern);svg.append(defs,svgElement('rect',{x:left-2,y:top-2,width:viewWidth,height:viewHeight,fill:'url(#comparison-grid-lines)'}));
+  const tickStyle={'font-size':.38,fill:'#9aafab','pointer-events':'none','data-axis':'true'};
+  for(let x=Math.ceil((left-1)/5)*5;x<=right+1;x+=5){
+    svg.append(svgElement('text',{...tickStyle,x:x+.5,y:top-1,'text-anchor':'middle'},String(x)));
+  }
+  for(let y=Math.ceil((top-1)/5)*5;y<=bottom+1;y+=5){
+    svg.append(svgElement('text',{...tickStyle,x:left-1,y:y+.5,'text-anchor':'middle','dominant-baseline':'central'},String(y)));
+  }
+  const terrain=item=>['floor','scaffold','hull'].includes(item.kind);
+  for(const isTerrain of [true,false]){
+    for(const [action,items,old] of layers){
+      for(const item of items){
+        if(terrain(item)!==isTerrain)continue;
+        const color=compareColors[action],inset=old ? .035 : isTerrain ? .055 : .14;
+        const rect=svgElement('rect',{x:item.left+inset,y:item.top+inset,width:item.width-2*inset,height:item.height-2*inset,
+          rx:.045,fill:color,'fill-opacity':action==='unchanged'?(isTerrain ? .16 : .32):old ? .12 : .43,
+          stroke:color,'stroke-opacity':action==='unchanged' ? .4 : 1,'stroke-width':action==='unchanged' ? .045 : .1,
+          'stroke-dasharray':old?'.19 .12':'none','data-change':action});
+        rect.append(svgElement('title',{},`${action==='unchanged'?'Unchanged':old?action==='moved'?'Move from':'Remove':action==='moved'?'Move to':'Add'} · ${item.name} ${coordinate(item)}`));
+        svg.append(rect);
+        if(!isTerrain&&item.symbol){
+          svg.append(svgElement('text',{x:item.left+item.width/2,y:item.top+item.height/2,'text-anchor':'middle','dominant-baseline':'central',
+            'font-size':Math.min(.52,item.width*.26),fill:old?color:'#e1eeea','pointer-events':'none'},item.symbol));
+        }
+      }
+    }
+  }
+  for(const {from,to,rotated} of result.moved){
+    const x1=from.left+from.width/2,y1=from.top+from.height/2,x2=to.left+to.width/2,y2=to.top+to.height/2;
+    const dx=x2-x1,dy=y2-y1,length=Math.hypot(dx,dy);
+    if(length>0&&(from.x!==to.x||from.y!==to.y)){
+      const ux=dx/length,uy=dy/length;
+      svg.append(svgElement('line',{x1,y1,x2,y2,stroke:compareColors.moved,'stroke-width':.11,'pointer-events':'none','data-move-arrow':'true'}));
+      svg.append(svgElement('polygon',{points:`${x2},${y2} ${x2-ux*.42-uy*.22},${y2-uy*.42+ux*.22} ${x2-ux*.42+uy*.22},${y2-uy*.42-ux*.22}`,fill:compareColors.moved,'pointer-events':'none'}));
+    }
+    if(rotated)svg.append(svgElement('text',{x:to.left+to.width-.12,y:to.top+.16,'text-anchor':'end','dominant-baseline':'hanging','font-size':.48,fill:compareColors.moved,'pointer-events':'none'},'↻'));
+  }
+}
+function comparisonReport(result){
+  const report=$('compare-report');
+  report.replaceChildren();
+  for(const [action,items] of [['Add',result.added],['Remove',result.removed],['Move / rotate',result.moved]]){
+    const section=document.createElement('div'),heading=document.createElement('h3');
+    heading.textContent=`${action} (${items.length})`;section.className='compare-report-section';section.append(heading);
+    if(!items.length){
+      const empty=document.createElement('p');empty.textContent='None';section.append(empty);
+    }
+    const groups=new Map();
+    for(const item of items){
+      const name=item.to?.name||item.name;
+      if(!groups.has(name))groups.set(name,[]);
+      groups.get(name).push(item);
+    }
+    for(const [name,group] of [...groups.entries()].sort(([a],[b])=>a.localeCompare(b))){
+      const details=document.createElement('details'),summary=document.createElement('summary'),positions=document.createElement('p');
+      summary.textContent=`${name} · ${group.length}`;
+      if(action==='Move / rotate'){
+        positions.textContent=group.map(({from,to,rotated})=>{
+          const moved=from.x!==to.x||from.y!==to.y;
+          return (moved?`${coordinate(from)} → ${coordinate(to)}`:coordinate(from))+(rotated?` · ${from.facing} → ${to.facing}`:'');
+        }).join('\n');
+      }else positions.textContent=group.map(coordinate).join(' · ');
+      details.open=group.length===1;details.append(summary,positions);section.append(details);
+    }
+    report.append(section);
+  }
+}
+let comparisonZoom=1;
+function updateComparisonZoom(factor){
+  comparisonZoom=factor;
+  const map=$('compare-map'),svg=$('compare-grid');
+  svg.style.width=`${100*factor}%`;svg.style.height=`${100*factor}%`;
+  $('compare-zoom-out').disabled=factor<=1;$('compare-zoom-in').disabled=factor>=8;
+  if(factor===1){map.scrollLeft=0;map.scrollTop=0;}
+}
+function renderComparison(){
+  const source=+$('compare-from').value,target=+$('compare-to').value;
+  const result=comparePhases(phaseEntries[source].state,phaseEntries[target].state);
+  $('compare-from').title=phaseLabel(source);$('compare-to').title=phaseLabel(target);
+  $('compare-add-count').textContent=result.added.length;
+  $('compare-remove-count').textContent=result.removed.length;
+  $('compare-move-count').textContent=result.moved.length;
+  comparisonMap(result);comparisonReport(result);updateComparisonZoom(1);
+}
+$('compare-phases').onclick=()=>{
+  if(phaseEntries.length<2)return;
+  rememberPhase();
+  const target=Math.min(activePhase+1,phaseEntries.length-1),source=target-1;
+  for(const [id,index] of [['compare-from',source],['compare-to',target]]){
+    const select=$(id);
+    select.replaceChildren(...phaseEntries.map((_,i)=>{
+      const option=document.createElement('option');option.value=String(i);option.textContent=phaseLabel(i);return option;
+    }));
+    select.value=String(index);
+  }
+  $('phase-dialog').close();$('compare-dialog').showModal();renderComparison();
+};
+$('compare-from').onchange=$('compare-to').onchange=renderComparison;
+$('close-compare').onclick=()=>$('compare-dialog').close();
+$('compare-fit').onclick=()=>updateComparisonZoom(1);
+$('compare-zoom-out').onclick=()=>updateComparisonZoom(Math.max(1,comparisonZoom/2));
+$('compare-zoom-in').onclick=()=>updateComparisonZoom(Math.min(8,comparisonZoom*2));
+
 function resetPhases(states,index=0,names=[]){
   phaseEntries=states.map((state,i)=>({state,undo:[],redo:[],name:names[i]??null}));
   activePhase=index;

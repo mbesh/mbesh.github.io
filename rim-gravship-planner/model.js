@@ -1,4 +1,4 @@
-import {COMPONENTS,componentDefinition,componentBounds,componentCells,exhaustCells,pumpMount,normalizeRotation} from './components.js';
+import {COMPONENTS,componentDefinition,componentBounds,componentCells,exhaustCells,pumpMount,normalizeRotation,componentRotationLabel} from './components.js';
 import {normalizeMods,componentEnabled,engineProfile,extenderProfile} from './mods.js';
 import {normalizeScenario} from './scenario.js';
 export const key=(x,y)=>`${x},${y}`;
@@ -339,4 +339,84 @@ export function rotateItem(s,item,delta){
   const rotated=result.state.components.pop(),index=Math.min(item.index,result.state.components.length);
   result.state.components.splice(index,0,{...current,...rotated});
   return {...result,item:{...item,index}};
+}
+
+
+// Compare the actual placed structures. A footprint is one item, even when it spans several tiles.
+function phaseStructures(s){
+  const items=[];
+  for(const [kind,name] of [['floor','Substructure'],['scaffold','Subscaffold'],['hull','Gravship hull']]){
+    for(const tile of s[kind]||[]){
+      const [x,y]=point(tile);
+      items.push({type:kind,kind,name,x,y,left:x,top:y,width:1,height:1,rotation:0,movable:false});
+    }
+  }
+  if(s.engine){
+    const profile=engineProfile(s),{x,y}=s.engine,half=Math.floor(profile.width/2);
+    items.push({type:'engine:'+profile.id,kind:'engine',name:profile.name,symbol:'E',x,y,left:x-half,top:y-half,width:profile.width,height:profile.height,rotation:0,movable:true});
+  }
+  for(const {x,y} of s.extenders){
+    items.push({type:'extender',kind:'extender',name:extenderProfile(s).name,symbol:'+',x,y,left:x,top:y,width:1,height:1,rotation:0,movable:true});
+  }
+  for(const c of s.components||[]){
+    const d=componentDefinition(c.type,s),b=componentBounds(c,s);
+    items.push({type:`component:${c.type}:${d.width}x${d.height}`,kind:'component',name:d.name,symbol:d.symbol,x:c.x,y:c.y,left:b.x,top:b.y,width:b.width,height:b.height,rotation:b.rotation,facing:componentRotationLabel(c,s),movable:!d.paintable&&!d.network});
+  }
+  return items;
+}
+const placementOrder=(a,b)=>a.y-b.y||a.x-b.x||a.rotation-b.rotation;
+const samePosition=(a,b)=>a.x===b.x&&a.y===b.y;
+
+// Saved layouts have no per-building identity. Preserve exact matches first, then
+// rotations at the same anchor, then infer relocations by nearest same-type placement.
+export function comparePhases(before,after){
+  const groups=new Map();
+  for(const [side,design] of [['before',before],['after',after]]){
+    for(const item of phaseStructures(design)){
+      if(!groups.has(item.type))groups.set(item.type,{before:[],after:[]});
+      groups.get(item.type)[side].push(item);
+    }
+  }
+  const added=[],removed=[],moved=[],unchanged=[];
+  for(const group of groups.values()){
+    const remaining=[],destinations=new Map();
+    for(const item of group.after){
+      const id=`${item.x},${item.y},${item.rotation}`;
+      if(!destinations.has(id))destinations.set(id,[]);
+      destinations.get(id).push(item);
+    }
+    for(const item of group.before){
+      const bucket=destinations.get(`${item.x},${item.y},${item.rotation}`);
+      if(bucket?.length)unchanged.push(bucket.pop());
+      else remaining.push(item);
+    }
+    const targets=[...destinations.values()].flat().sort(placementOrder);
+    remaining.sort(placementOrder);
+    if(!remaining[0]?.movable||!targets.length){
+      removed.push(...remaining);added.push(...targets);continue;
+    }
+    const recordMove=(from,to)=>moved.push({from,to,rotated:from.rotation!==to.rotation});
+    // Match same-anchor rotations before comparing distances.
+    const sources=[];
+    for(const item of remaining){
+      const index=targets.findIndex(to=>samePosition(item,to));
+      if(index>=0)recordMove(item,targets.splice(index,1)[0]);
+      else sources.push(item);
+    }
+    // Pair the smaller side with its nearest unused counterpart. Sort order
+    // makes the result stable when equally close structures are interchangeable.
+    const forward=sources.length<=targets.length;
+    const origins=forward?sources:targets,dest=forward?targets:sources;
+    for(const origin of origins){
+      let closest=0,best=Infinity;
+      for(let i=0;i<dest.length;i++){
+        const candidate=dest[i],distance=(origin.x-candidate.x)**2+(origin.y-candidate.y)**2;
+        if(distance<best){closest=i;best=distance;}
+      }
+      const match=dest.splice(closest,1)[0];
+      recordMove(forward?origin:match,forward?match:origin);
+    }
+    (forward?added:removed).push(...dest);
+  }
+  return {added,removed,moved,unchanged};
 }
