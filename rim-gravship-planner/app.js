@@ -86,27 +86,33 @@ function toast(t){$('toast').textContent=t;$('toast').classList.add('visible');c
 function readLibrary(){if(libraryCache!==null)return libraryCache;try{const r=JSON.parse(localStorage.getItem(STORAGE)||'[]');return libraryCache=Array.isArray(r)?r:[];}catch{toast('Saved designs could not be read. Browser storage may be unavailable.');return libraryCache=[];}}
 function store(k,v){try{localStorage.setItem(k,JSON.stringify(v));if(k===STORAGE)libraryCache=v;return true;}catch{toast('Could not save. Browser storage is unavailable or full.');return false;}}
 // The current canvas and its history are kept separately while a phase is active.
-let phaseEntries=[{state,undo,redo}],activePhase=0;
-function phaseFields(){
-  const fields={state};
-  if(phaseEntries.length>1){
-    fields.phases=phaseEntries.map((entry,i)=>i===activePhase?state:entry.state);
-    fields.activePhase=activePhase;
+let phaseEntries=[{state,undo,redo,name:null}],activePhase=0;
+function phaseRecord(states,index,names){
+  const fields={state:states[index]};
+  if(states.length>1){
+    fields.phases=states;
+    fields.activePhase=index;
   }
+  if(names.some(Boolean))fields.phaseNames=names;
   return fields;
 }
+function phaseFields(){
+  return phaseRecord(phaseEntries.map((entry,i)=>i===activePhase?state:entry.state),activePhase,phaseEntries.map(entry=>entry.name));
+}
+function phaseLabel(index){return phaseEntries[index].name||`Phase ${index+1}`;}
 function refreshPhaseControls(){
   const picker=$('phase-picker');
   picker.replaceChildren(...phaseEntries.map((_,i)=>{
     const option=document.createElement('option');
-    option.value=String(i);option.textContent=`Phase ${i+1}`;
+    option.value=String(i);option.textContent=phaseLabel(i);
     return option;
   }));
   picker.value=String(activePhase);
+  picker.title=phaseLabel(activePhase);
 }
 function rememberPhase(){
   if(drag)finish(null,true);
-  phaseEntries[activePhase]={state,undo,redo};
+  Object.assign(phaseEntries[activePhase],{state,undo,redo});
 }
 function switchPhase(index){
   if(!Number.isInteger(index)||index<0||index>=phaseEntries.length||index===activePhase)return;
@@ -115,29 +121,86 @@ function switchPhase(index){
   ({state,undo,redo}=phaseEntries[index]);
   selection=null;hover=null;
   $('phase-picker').value=String(index);
+  $('phase-picker').title=phaseLabel(index);
   draft();refresh();
 }
 $('phase-picker').onchange=e=>switchPhase(Number(e.target.value));
 $('add-phase').onclick=()=>{
   rememberPhase();
   const index=activePhase+1;
-  phaseEntries.splice(index,0,{state:structuredClone(state),undo:[],redo:[]});
+  phaseEntries.splice(index,0,{state:structuredClone(state),undo:[],redo:[],name:null});
   activePhase=index;
   ({state,undo,redo}=phaseEntries[index]);
   selection=null;hover=null;
   refreshPhaseControls();changed();
 };
-function resetPhases(states,index=0){
-  phaseEntries=states.map(state=>({state,undo:[],redo:[]}));
+function movePhase(index,step){
+  const target=index+step;
+  if(target<0||target>=phaseEntries.length)return;
+  rememberPhase();
+  const active=phaseEntries[activePhase];
+  [phaseEntries[index],phaseEntries[target]]=[phaseEntries[target],phaseEntries[index]];
+  activePhase=phaseEntries.indexOf(active);
+  refreshPhaseControls();renderPhaseManager();changed();
+  const controls=$('phase-list').children[target].children;
+  const button=controls[step<0?1:2];
+  (button.disabled?controls[step<0?2:1]:button).focus();
+}
+function deletePhase(index){
+  if(phaseEntries.length<=1)return;
+  const name=phaseLabel(index);
+  confirm('Delete phase?',`“${name}” and its layout will be removed from this design.`,()=>{
+    rememberPhase();
+    const active=phaseEntries[activePhase];
+    const [removed]=phaseEntries.splice(index,1);
+    if(removed===active){
+      activePhase=Math.min(index,phaseEntries.length-1);
+      ({state,undo,redo}=phaseEntries[activePhase]);
+      selection=null;hover=null;
+    }else activePhase=phaseEntries.indexOf(active);
+    refreshPhaseControls();renderPhaseManager();changed();
+    const button=$('phase-list').children[Math.min(index,phaseEntries.length-1)].children[3];
+    (button.disabled?$('close-phases'):button).focus();
+  });
+}
+function renderPhaseManager(){
+  const list=$('phase-list');
+  list.replaceChildren();
+  for(const [index,entry] of phaseEntries.entries()){
+    const row=document.createElement('div'),input=document.createElement('input');
+    row.className='phase-row';
+    row.setAttribute('aria-current',index===activePhase?'true':'false');
+    input.type='text';input.maxLength=70;input.value=entry.name||'';input.placeholder=`Phase ${index+1}`;
+    input.setAttribute('aria-label',`Name of phase ${index+1}`);
+    input.oninput=()=>{
+      const name=input.value.trim()||null;
+      if(name===entry.name)return;
+      entry.name=name;refreshPhaseControls();changed();
+    };
+    const up=document.createElement('button'),down=document.createElement('button'),remove=document.createElement('button');
+    up.textContent='Up';up.setAttribute('aria-label',`Move phase ${index+1} up`);up.disabled=index===0;up.onclick=()=>movePhase(index,-1);
+    down.textContent='Down';down.setAttribute('aria-label',`Move phase ${index+1} down`);down.disabled=index===phaseEntries.length-1;down.onclick=()=>movePhase(index,1);
+    remove.textContent='Delete';remove.setAttribute('aria-label',`Delete phase ${index+1}`);remove.disabled=phaseEntries.length===1;remove.onclick=()=>deletePhase(index);
+    row.append(input,up,down,remove);
+    list.append(row);
+  }
+}
+$('manage-phases').onclick=()=>{rememberPhase();renderPhaseManager();$('phase-dialog').showModal();};
+$('close-phases').onclick=()=>$('phase-dialog').close();
+function resetPhases(states,index=0,names=[]){
+  phaseEntries=states.map((state,i)=>({state,undo:[],redo:[],name:names[i]??null}));
   activePhase=index;
   ({state,undo,redo}=phaseEntries[index]);
   selection=null;hover=null;
   refreshPhaseControls();
 }
 function readPhases(record,normalize=sanitize){
-  if(record.phases===undefined)return {states:[normalize(record.state)],index:0};
-  if(!Array.isArray(record.phases)||!record.phases.length||!Number.isInteger(record.activePhase)||record.activePhase<0||record.activePhase>=record.phases.length)throw Error('Invalid phases');
-  return {states:record.phases.map(normalize),index:record.activePhase};
+  const states=record.phases===undefined?[normalize(record.state)]:record.phases;
+  const index=record.phases===undefined?0:record.activePhase;
+  if(!Array.isArray(states)||!states.length||!Number.isInteger(index)||index<0||index>=states.length)throw Error('Invalid phases');
+  const names=record.phaseNames??states.map(()=>null);
+  if(!Array.isArray(names)||names.length!==states.length||names.some(name=>name!==null&&(typeof name!=='string'||name.length>70)))throw Error('Invalid phase names');
+  return {states:record.phases===undefined?states:states.map(normalize),index,names:names.map(name=>name?.trim()||null)};
 }
 function draft(){clearTimeout(draftTimer);draftTimer=setTimeout(()=>store(DRAFT,{...phaseFields(),name:$('name').value,savedId,dirty}),250);}
 function changed(){dirty=true;draft();refresh();}
@@ -716,9 +779,8 @@ async function importDesigns(files){
       if(data?.format!=='gravship-planner'||data.version!==1||!Array.isArray(data.designs)||!data.designs.length)throw Error('Unsupported ship file');
       for(const item of data.designs){
         if(typeof item?.name!=='string'||!item.name.trim())throw Error('Invalid ship name');
-        const {states,index}=readPhases(item,validateImportedState);
-        const imported={id:crypto.randomUUID(),name:item.name.trim(),updated:Number.isFinite(item.updated)?item.updated:Date.now(),state:states[index]};
-        if(states.length>1){imported.phases=states;imported.activePhase=index;}
+        const {states,index,names}=readPhases(item,validateImportedState);
+        const imported={id:crypto.randomUUID(),name:item.name.trim(),updated:Number.isFinite(item.updated)?item.updated:Date.now(),...phaseRecord(states,index,names)};
         items.push(imported);
       }
     }
@@ -736,10 +798,10 @@ async function importDesigns(files){
 $('import-designs').onclick=()=>$('import-files').click();
 $('import-files').onchange=async e=>{const files=Array.from(e.target.files);e.target.value='';await importDesigns(files);};
 $('export-designs').onclick=()=>exportDesigns(readLibrary(),'gravship-library.json');
-function library(){const list=$('design-list');list.replaceChildren();const items=[...readLibrary()].sort((a,b)=>b.updated-a.updated);$('export-designs').disabled=!items.length;if(!items.length){const p=document.createElement('p');p.textContent='No saved designs yet. Use Save design to keep your first gravship.';list.append(p);}for(const item of items){const row=document.createElement('div');row.className='saved-row';const info=document.createElement('div'),name=document.createElement('strong'),meta=document.createElement('small');name.textContent=item.name;meta.textContent=`${item.state?.floor?.length||0} tiles · ${item.phases?.length||1} ${item.phases?.length>1?'phases':'phase'} · ${new Date(item.updated).toLocaleDateString()}`;info.append(name,meta);const load=document.createElement('button');load.textContent='Load';load.onclick=()=>{const action=()=>{try{const {states,index}=readPhases(item);if(drag)finish(null,true);resetPhases(states,index);savedId=item.id;$('name').value=item.name;dirty=false;$('library').close();draft();refresh();center();toast('Design loaded.');}catch{toast('This saved design could not be loaded.');}};if(dirty)confirm('Load this design?','Unsaved changes to this design and its phases will be replaced.',action);else action();};const del=document.createElement('button');del.textContent='Delete';del.onclick=()=>confirm('Delete saved design?',`“${item.name}” will be removed from this browser.`,()=>{if(store(STORAGE,readLibrary().filter(d=>d.id!==item.id))){if(savedId===item.id){savedId=null;dirty=true;draft();}library();refresh();}});const download=document.createElement('button');download.textContent='Export';download.onclick=()=>exportDesigns([item],`gravship-${item.name.replace(/[^a-z0-9_-]+/gi,'-').slice(0,70)||'design'}.json`);row.append(info,load,download,del);list.append(row);}}
+function library(){const list=$('design-list');list.replaceChildren();const items=[...readLibrary()].sort((a,b)=>b.updated-a.updated);$('export-designs').disabled=!items.length;if(!items.length){const p=document.createElement('p');p.textContent='No saved designs yet. Use Save design to keep your first gravship.';list.append(p);}for(const item of items){const row=document.createElement('div');row.className='saved-row';const info=document.createElement('div'),name=document.createElement('strong'),meta=document.createElement('small');name.textContent=item.name;meta.textContent=`${item.state?.floor?.length||0} tiles · ${item.phases?.length||1} ${item.phases?.length>1?'phases':'phase'} · ${new Date(item.updated).toLocaleDateString()}`;info.append(name,meta);const load=document.createElement('button');load.textContent='Load';load.onclick=()=>{const action=()=>{try{const {states,index,names}=readPhases(item);if(drag)finish(null,true);resetPhases(states,index,names);savedId=item.id;$('name').value=item.name;dirty=false;$('library').close();draft();refresh();center();toast('Design loaded.');}catch{toast('This saved design could not be loaded.');}};if(dirty)confirm('Load this design?','Unsaved changes to this design and its phases will be replaced.',action);else action();};const del=document.createElement('button');del.textContent='Delete';del.onclick=()=>confirm('Delete saved design?',`“${item.name}” will be removed from this browser.`,()=>{if(store(STORAGE,readLibrary().filter(d=>d.id!==item.id))){if(savedId===item.id){savedId=null;dirty=true;draft();}library();refresh();}});const download=document.createElement('button');download.textContent='Export';download.onclick=()=>exportDesigns([item],`gravship-${item.name.replace(/[^a-z0-9_-]+/gi,'-').slice(0,70)||'design'}.json`);row.append(info,load,download,del);list.append(row);}}
 window.addEventListener('storage',e=>{if(e.key===STORAGE||e.key===null){libraryCache=null;statusDirty=true;render();}});
 $('load').onclick=()=>{libraryStatus('');library();$('library').showModal();};$('close-library').onclick=()=>$('library').close();
-try{const d=JSON.parse(localStorage.getItem(DRAFT));if(d){const {states,index}=readPhases(d);resetPhases(states,index);$('name').value=typeof d.name==='string'?d.name:'Untitled gravship';savedId=d.savedId||null;dirty=!!d.dirty;if(state.engine)layer='floor';}}catch{toast('Could not restore the previous canvas. Start a new design.');}
+try{const d=JSON.parse(localStorage.getItem(DRAFT));if(d){const {states,index,names}=readPhases(d);resetPhases(states,index,names);$('name').value=typeof d.name==='string'?d.name:'Untitled gravship';savedId=d.savedId||null;dirty=!!d.dirty;if(state.engine)layer='floor';}}catch{toast('Could not restore the previous canvas. Start a new design.');}
 refreshPhaseControls();
 for(const [id,file] of Object.entries(paths)){const im=new Image();im.onload=()=>{assets[id]=im;render();};im.src=`assets/${file}`;}
 function loadHullTextures(){
